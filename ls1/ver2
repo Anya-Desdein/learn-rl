@@ -1,0 +1,87 @@
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.distributions import Normal
+import numpy as np
+import matplotlib.pyplot as plt
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+print("Device:", device)
+
+# Ground-truth parameters we want the agent to discover
+TRUE_A, TRUE_B = 2.3, 1.4
+
+def generate_data(n=256):
+    x = torch.empty(n, 1).uniform_(-np.pi, np.pi).to(device)
+    y = TRUE_A * torch.sin(TRUE_B * x)
+    return x, y
+
+class ParamPolicy(nn.Module):
+    """Outputs distribution over the two parameters (a, b)"""
+    def __init__(self, hidden=64):
+        super().__init__()
+        # We use a dummy constant input (the agent is searching in parameter space)
+        self.net = nn.Sequential(
+            nn.Linear(1, hidden), nn.Tanh(),
+            nn.Linear(hidden, hidden), nn.Tanh(),
+            nn.Linear(hidden, 2)           # mean of (a, b)
+        )
+        self.log_std = nn.Parameter(torch.tensor([-0.3, -0.3]))
+
+    def forward(self):
+        dummy = torch.zeros(1, 1, device=device)
+        mean  = self.net(dummy)
+        std   = torch.exp(self.log_std).unsqueeze(0)
+        return Normal(mean, std)
+
+policy = ParamPolicy().to(device)
+opt = optim.Adam(policy.parameters(), lr=5e-3)
+
+def train_v2(episodes=3000, data_size=256):
+    history = []
+    best_params = None
+    best_reward = -1e9
+
+    for ep in range(episodes):
+        x, y_true = generate_data(data_size)
+
+        dist   = policy()
+        params = dist.rsample()                 # shape (1, 2)
+        a, b   = params[0, 0], params[0, 1]
+
+        y_hat  = a * torch.sin(b * x)
+        mse    = ((y_true - y_hat)**2).mean()
+        reward = -mse                           # higher = better fit
+
+        logp   = dist.log_prob(params).sum()
+        loss   = -(logp * reward.detach())
+
+        opt.zero_grad(); loss.backward(); opt.step()
+
+        r = reward.item()
+        history.append(r)
+
+        if r > best_reward:
+            best_reward = r
+            best_params = (a.item(), b.item())
+
+        if (ep+1) % 500 == 0:
+            print(f"[V2] Ep {ep+1:4d}  reward {r:.4f}  "
+                  f"current a={a.item():.3f} b={b.item():.3f}  "
+                  f"(true: {TRUE_A}, {TRUE_B})")
+
+    print("\nBest parameters found:", best_params)
+    return history, best_params
+
+hist2, (a_found, b_found) = train_v2()
+
+# Visual check
+x_plot = torch.linspace(-np.pi, np.pi, 300).unsqueeze(1).to(device)
+y_true = TRUE_A * torch.sin(TRUE_B * x_plot)
+y_found = a_found * torch.sin(b_found * x_plot)
+
+plt.figure(figsize=(10,4))
+plt.plot(x_plot.cpu(), y_true.cpu(), label=f"True: {TRUE_A}·sin({TRUE_B}x)", lw=2)
+plt.plot(x_plot.cpu(), y_found.cpu(), "--", label=f"RL found: {a_found:.3f}·sin({b_found:.3f}x)", lw=2)
+plt.legend(); plt.title("Version 2 – Guessing the Function (parameter recovery)"); plt.grid()
+plt.show()

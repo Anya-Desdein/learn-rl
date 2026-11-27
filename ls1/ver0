@@ -1,0 +1,103 @@
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.distributions import Normal
+import numpy as np
+import matplotlib.pyplot as plt
+
+# ---------- Device ----------
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+print(f"Using device: {device}")
+
+# ---------- True mathematical function ----------
+def true_function(x):
+    return torch.sin(x)          # change to x**2, torch.exp(-x**2), etc.
+
+# ---------- Policy Network ----------
+class Policy(nn.Module):
+    def __init__(self, hidden=64):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(1, hidden),
+            nn.Tanh(),
+            nn.Linear(hidden, hidden),
+            nn.Tanh(),
+            nn.Linear(hidden, 1)          # outputs mean of Gaussian
+        )
+        self.log_std = nn.Parameter(torch.zeros(1))  # learnable std
+
+    def forward(self, x):
+        mean = self.net(x)
+        std = torch.exp(self.log_std).expand_as(mean)
+        return Normal(mean, std)
+
+# ---------- Training ----------
+policy = Policy().to(device)
+optimizer = optim.Adam(policy.parameters(), lr=3e-3)
+
+def train(num_episodes=2000, batch_size=64, x_range=(-np.pi, np.pi)):
+    rewards_history = []
+
+    for episode in range(num_episodes):
+        # Sample a batch of x
+        x = torch.empty(batch_size, 1).uniform_(*x_range).to(device)
+        y_true = true_function(x)
+
+        # Get distribution and sample action (prediction)
+        dist = policy(x)
+        y_pred = dist.rsample()          # reparameterized sample
+        log_prob = dist.log_prob(y_pred).sum(dim=-1)
+
+        # Reward = negative absolute error
+        reward = -torch.abs(y_true - y_pred).squeeze()
+
+        # REINFORCE loss (maximize expected reward)
+        loss = -(log_prob * reward.detach()).mean()
+
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
+        rewards_history.append(reward.mean().item())
+
+        if (episode + 1) % 200 == 0:
+            print(f"Episode {episode+1:4d} | Avg reward: {reward.mean().item():.4f} | "
+                  f"std: {torch.exp(policy.log_std).item():.4f}")
+
+    return rewards_history
+
+rewards = train()
+
+# ---------- Evaluation & Visualization ----------
+policy.eval()
+with torch.no_grad():
+    x_test = torch.linspace(-np.pi, np.pi, 300).unsqueeze(1).to(device)
+    y_true = true_function(x_test).cpu().numpy()
+    dist = policy(x_test)
+    y_pred = dist.mean.cpu().numpy()          # use mean for final prediction
+    y_std  = dist.stddev.cpu().numpy()
+
+plt.figure(figsize=(12, 5))
+
+plt.subplot(1, 2, 1)
+plt.plot(x_test.cpu(), y_true, label="True: sin(x)", linewidth=2)
+plt.plot(x_test.cpu(), y_pred, label="RL prediction (mean)", linewidth=2)
+plt.fill_between(x_test.cpu().squeeze(),
+                 (y_pred - 1.96*y_std).squeeze(),
+                 (y_pred + 1.96*y_std).squeeze(),
+                 alpha=0.2, label="≈95% confidence")
+plt.legend()
+plt.title("Function Approximation with RL (CUDA-ready)")
+plt.xlabel("x")
+plt.ylabel("y")
+plt.grid(True)
+
+plt.subplot(1, 2, 2)
+plt.plot(rewards)
+plt.title("Training Reward (higher = better fit)")
+plt.xlabel("Episode")
+plt.ylabel("Average Reward")
+plt.grid(True)
+
+plt.tight_layout()
+plt.show()

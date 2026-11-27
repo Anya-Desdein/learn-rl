@@ -1,0 +1,65 @@
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.distributions import Normal
+import numpy as np
+import matplotlib.pyplot as plt
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+print("Device:", device)
+
+def true_fn(x):
+    return torch.sin(x)                 # change this if you want
+
+class OutputPolicy(nn.Module):
+    def __init__(self, hidden=64):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(1, hidden), nn.Tanh(),
+            nn.Linear(hidden, hidden), nn.Tanh(),
+            nn.Linear(hidden, 1)
+        )
+        self.log_std = nn.Parameter(torch.tensor([-0.5]))
+
+    def forward(self, x):
+        mean = self.net(x)
+        std  = torch.exp(self.log_std).expand_as(mean)
+        return Normal(mean, std)
+
+policy = OutputPolicy().to(device)
+opt = optim.Adam(policy.parameters(), lr=3e-3)
+
+def train_v1(episodes=2500, batch=128):
+    history = []
+    for ep in range(episodes):
+        x = torch.empty(batch, 1).uniform_(-np.pi, np.pi).to(device)
+        y = true_fn(x)
+
+        dist   = policy(x)
+        y_hat  = dist.rsample()
+        logp   = dist.log_prob(y_hat).sum(-1)
+        reward = -torch.abs(y - y_hat).squeeze()
+
+        loss = -(logp * reward.detach()).mean()
+        opt.zero_grad(); loss.backward(); opt.step()
+
+        history.append(reward.mean().item())
+        if (ep+1) % 500 == 0:
+            print(f"[V1] Ep {ep+1:4d}  avg reward {reward.mean().item():.4f}")
+
+    return history
+
+hist1 = train_v1()
+
+# Quick plot
+policy.eval()
+with torch.no_grad():
+    xs = torch.linspace(-np.pi, np.pi, 300).unsqueeze(1).to(device)
+    ys = true_fn(xs).cpu()
+    pred = policy(xs).mean.cpu()
+
+plt.figure(figsize=(10,4))
+plt.plot(xs.cpu(), ys, label="true sin(x)")
+plt.plot(xs.cpu(), pred, label="RL prediction")
+plt.legend(); plt.title("Version 1 – Output Approximation"); plt.grid()
+plt.show()
